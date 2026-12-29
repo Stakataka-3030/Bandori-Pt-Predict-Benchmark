@@ -287,9 +287,9 @@ def _rui_snapshot(panel, state):
     return previous
 
 
-def predict(panel, state, mode="mashiro"):
+def predict(panel, state, mode="mashiro", *, cn_history=None):
     mode = "topology" if mode == "nanami" else mode
-    if mode not in ("mashiro", "rui", "topology"):
+    if mode not in ("mashiro", "rui", "topology", "cn_daily"):
         raise ValueError("unknown forecast mode")
     if not panel.get("tasks"):
         raise ValueError("empty forecast panel")
@@ -301,6 +301,9 @@ def predict(panel, state, mode="mashiro"):
                           if int(p["time"]) <= cutoff
                           and int(p.get("available_at", p["time"])) <= issue),
                          key=lambda p: (int(p["time"]), int(p.get("available_at", p["time"]))))
+        if mode == "cn_daily":
+            visible = [{k: p[k] for k in ("time", "ep", "available_at") if k in p}
+                       for p in visible if not p.get("isFinal")]
         revisions = {}
         for point in visible:
             key = (int(point["time"]), int(point.get("available_at", point["time"])))
@@ -317,7 +320,12 @@ def predict(panel, state, mode="mashiro"):
         raise ValueError("活动已经结束")
     if any(int(t["tier"]) not in TIERS for t in panel["tasks"]):
         raise ValueError("unsupported tier")
-    if mode == "topology":
+    if mode == "cn_daily":
+        from cn_daily.daily import snapshot as daily_snapshot
+        if cn_history is None or panel.get("source") != cn_history.source:
+            raise ValueError("CN Daily 需要与当前档线来源一致的独立历史")
+        snapshot = daily_snapshot(panel, cn_history)
+    elif mode == "topology":
         if "topology_t" not in state["fit"]:
             raise ValueError("该状态不含 Nanami 校准，请用 --with-topology 导出，并用 --seed 与新的独立 --state 目录启动")
         from reward_topology_control import predict_point
@@ -354,7 +362,8 @@ def predict(panel, state, mode="mashiro"):
                           if int(p["time"]) <= int(t["issued_at"])
                           and int(p.get("available_at", p["time"])) <= int(t["issued_at"])]
         for t in panel["tasks"]}
-    snapshot["logic_mode"] = {"rui": "Rui", "mashiro": "Mashiro", "topology": "Nanami"}[mode]
+    snapshot["logic_mode"] = {"rui": "Rui", "mashiro": "Mashiro", "topology": "Nanami",
+                              "cn_daily": "CN Daily"}[mode]
     snapshot["linear1h"] = {}
     snapshot["linear1h_paths"] = {}
     snapshot["linear1h_details"] = {}
@@ -369,8 +378,7 @@ def predict(panel, state, mode="mashiro"):
                 snapshot["linear1h_paths"][tier] = projection["path"]
                 snapshot["linear1h_details"][tier] = {
                     key: projection[key] for key in ("growth_per_hour", "basis_from", "basis_to")}
-    if mode == "topology":
-        # T already jointly reconciles all four point forecasts. Do not apply the
-        # legacy privileged-anchor clamp or manufacture member quantiles.
+    if mode in ("topology", "cn_daily"):
+        # 两种点预测都已核对档位顺序，不再按成员线规则截断前 1500。
         return snapshot
     return constrain_snapshot(snapshot)

@@ -101,6 +101,7 @@
         <input id="model-mode" type="checkbox" role="switch" aria-label="预测模式" aria-checked="false" aria-description="关闭为 Mashiro，开启为 Rui">
         <button id="mode-rui" class="mode-end" type="button" data-tooltip="瑠唯严谨细致，从活动开始时对预测线进行剪枝，可能需要更长预报时间。" aria-description="瑠唯严谨细致，从活动开始时对预测线进行剪枝，可能需要更长预报时间。">Rui</button>
         <button id="mode-topology" class="mode-end" type="button" disabled data-tooltip="七深是实验性模型，可能在T1000和T1500上表现更优" aria-description="七深是实验性模型，可能在T1000和T1500上表现更优">Nanami</button>
+        <button id="mode-cn_daily" class="mode-end" type="button" hidden disabled data-tooltip="国服实验模式，需准备当前来源的历史。报文仍使用原有模式。" aria-description="国服点预测，需准备当前来源的独立历史。">CN Daily</button>
         <button id="bulletin" class="text-report-button" type="button">生成文本报文</button>
       </div></div>
     </div>
@@ -123,27 +124,148 @@ const $=id=>document.getElementById(id);
 const chinaTime=ms=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(ms));
 const points=n=>Math.round(n).toLocaleString('zh-CN')+' PT';
 function notice(text,error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error)}
-let topologySelected=false,topologyAvailable=false;
-const selectedMode=()=>topologySelected?'topology':$('model-mode').checked?'rui':'mashiro';
-function updateMode(){let rui=selectedMode()==='rui';$('mode-mashiro').classList.toggle('active',!rui&&!topologySelected);$('mode-topology').classList.toggle('active',topologySelected);$('mode-rui').classList.toggle('active',rui);$('model-mode').setAttribute('aria-checked',String(rui));if(!$('result').hidden){$('result').hidden=true;$('download').setAttribute('aria-disabled','true');$('refresh').textContent='预测';notice('已切换预测模式，请点击预测生成新报。')}}
-$('model-mode').addEventListener('change',()=>{topologySelected=false;updateMode()});
-$('mode-topology').addEventListener('click',()=>{topologySelected=true;$('model-mode').checked=false;updateMode()});
-for(let [id,value] of [['mode-mashiro',false],['mode-rui',true]])$(''+id).addEventListener('click',()=>{topologySelected=false;$('model-mode').checked=value;updateMode()});
-async function health(){try{let r=await fetch('/api/health');let d=await r.json();topologyAvailable=(d.available_modes||[]).includes('topology');$('mode-topology').disabled=!topologyAvailable;let status=d.training_status||{};let training={not_checked:'待检查更新',checking:'正在检查已完成活动',up_to_date:'资料已同步',updated:'已更新活动 '+(status.updated_event_ids||[]).join('、'),pending_final:'等待活动 '+status.pending_event_id+' 收官数据',error:'资料更新暂不可用'}[status.status]||'资料状态未知';$('model-state').textContent='可用模式：Mashiro / Rui'+(topologyAvailable?' / Nanami':'（Nanami 需导入校准状态）')+' · 已完成活动资料截至 '+chinaTime(d.training_cutoff_at)+' · '+training}catch(e){$('model-state').textContent='模型状态读取失败'}}
-async function generate(){let button=$('refresh');if(button.disabled)return;button.disabled=true;$('bulletin').disabled=true;$('model-mode').disabled=true;$('mode-mashiro').disabled=true;$('mode-rui').disabled=true;$('mode-topology').disabled=true;button.textContent='生成中…';notice('正在读取四档最新档线并生成预测图。');try{
-  let r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({source:$('source').value,event_id:$('event').value.trim(),model_mode:selectedMode()})});
-  let d=await r.json();if(!r.ok)throw Error(d.error||'生成失败');
-  let names={bestdori:'Bestdori',hhwx:'HHWX'};let mode=d.remaining_hours>72?'开场阶段':'末段预测';
-  $('result-title').textContent='#'+d.event_id+' · '+mode;
-  $('logic-badge').textContent=({rui:'Rui',mashiro:'Mashiro',topology:'Nanami'})[d.model_mode];$('logic-badge').hidden=false;
-  $('result-meta').textContent='起报 '+chinaTime(d.issued_at)+' · 来源 '+names[d.source]+' · 剩余 '+d.remaining_hours.toFixed(1)+' 小时';
-  let controlName=d.model_mode==='topology'?'Nanami':'kaori';let linear=d.linear1h||{};let complete=[500,1000,1500,2000].every(t=>Number.isFinite(linear[t]));
-  $('endgame-warning').hidden=d.remaining_hours>3;
-  $('endgame-warning').textContent=complete?'活动即将结束，请优先参考线性投影线':'活动即将结束，线性投影线数据不足，请稍后刷新';
-  $('stats').replaceChildren();for(let tier of [500,1000,1500,2000]){let box=document.createElement('div');box.className='stat';let label=document.createElement('span');let value=document.createElement('strong');let projected=Number.isFinite(linear[tier]);label.textContent='T'+tier+(projected?' · 1h线性投影终值':' · '+controlName+' 终值');value.textContent=points(projected?linear[tier]:d.control[tier]);box.append(label,value);if(projected){let secondary=document.createElement('small');secondary.textContent=controlName+' '+points(d.control[tier]);box.appendChild(secondary)}$('stats').appendChild(box)}
-  $('viewer').src=d.viewer_url+'?v='+d.issued_at;$('download').href=d.image_url;$('download').download='tsukushi-'+d.event_id+'-'+d.issued_at+'.png';$('download').setAttribute('aria-disabled','false');$('result').hidden=false;
-  notice(d.model_mode==='topology'?'已生成 Nanami 点预测，不提供概率区间；图中虚线仅连接当前值与终值。':'已生成。切换档位可查看成员线，底部可导出完整图片。');$('result').scrollIntoView({behavior:'smooth',block:'start'});
-}catch(e){notice(e.message||String(e),true)}finally{button.disabled=false;$('bulletin').disabled=false;$('model-mode').disabled=false;$('mode-mashiro').disabled=false;$('mode-rui').disabled=false;$('mode-topology').disabled=!topologyAvailable;button.textContent=$('result').hidden?'预测':'刷新'}}
+let pointMode = '', topologyAvailable = false, dailySources = [], generating = false;
+const selectedMode = () => pointMode || ($('model-mode').checked ? 'rui' : 'mashiro');
+const dailyAvailable = () => dailySources.includes($('source').value);
+function updateMode() {
+  let selected = selectedMode();
+  for (const name of ['mashiro','rui','topology','cn_daily']) {
+    const button = $('mode-' + name);
+    button.classList.toggle('active', selected === name);
+    button.setAttribute('aria-pressed', String(selected === name));
+  }
+  $('model-mode').setAttribute('aria-checked', String(selected === 'rui'));
+  if (!$('result').hidden) {
+    $('result').hidden = true;
+    $('download').setAttribute('aria-disabled','true');
+    $('download').removeAttribute('href');
+    $('refresh').textContent = '预测';
+    notice('预测条件已切换，请点击预测生成新报。');
+  }
+}
+function updateOptions() {
+  $('mode-topology').disabled = generating || !topologyAvailable;
+  $('mode-cn_daily').hidden = !dailySources.length;
+  $('mode-cn_daily').disabled = generating || !dailyAvailable();
+  if (!generating && pointMode === 'cn_daily' && !dailyAvailable()) {
+    pointMode = '';
+    updateMode();
+    notice('当前来源没有 CN Daily 校正历史，已切回 Mashiro。');
+  }
+}
+$('source').addEventListener('change', () => { updateMode(); updateOptions(); });
+$('model-mode').addEventListener('change', () => { pointMode = ''; updateMode(); });
+for (const mode of ['mashiro','rui','topology','cn_daily']) {
+  $('mode-' + mode).addEventListener('click', () => {
+    pointMode = ['topology','cn_daily'].includes(mode) ? mode : '';
+    $('model-mode').checked = mode === 'rui';
+    updateMode();
+  });
+}
+updateMode();
+async function health() {
+  try {
+    let r = await fetch('/api/health'), d = await r.json();
+    topologyAvailable = (d.available_modes || []).includes('topology');
+    dailySources = d.cn_daily_sources || [];
+    updateOptions();
+    let status = d.training_status || {};
+    let training = {not_checked:'待检查更新', checking:'正在检查已完成活动', up_to_date:'资料已同步',
+      updated:'已更新活动 '+(status.updated_event_ids || []).join('、'), pending_final:'等待活动 '+status.pending_event_id+' 收官数据',
+      error:'资料更新暂不可用'}[status.status] || '资料状态未知';
+    const sites = dailySources.map(s => s === 'hhwx' ? 'HHWX' : 'Bestdori');
+    $('model-state').textContent = '可用模式：Mashiro / Rui' + (topologyAvailable ? ' / Nanami' : '（Nanami 需导入校准状态）')
+      + ' · 已完成活动资料截至 ' + chinaTime(d.training_cutoff_at) + ' · ' + training
+      + (sites.length ? ' · CN Daily 独立历史（'+sites.join('、')+'）' : '');
+  } catch(e) { $('model-state').textContent = '模型状态读取失败'; }
+}
+function setGenerating(value) {
+  generating = value;
+  for (const id of ['refresh','bulletin','model-mode','mode-mashiro','mode-rui','source','event']) {
+    $(id).disabled = value;
+  }
+  updateOptions();
+}
+let chartSizeObserver;
+function showViewer(data, logic) {
+  const frame = $('viewer');
+  if (chartSizeObserver) chartSizeObserver.disconnect();
+  frame.style.height = '';
+  frame.title = logic+' 预测图';
+  frame.onload = data.model_mode !== 'cn_daily' ? null : () => {
+    // 四档报告按内容高度展开，避免内层滚动把下方两档留在操作栏后面。
+    const body = frame.contentDocument.body;
+    const resize = () => {
+      if (!frame.clientWidth) return;
+      const style = getComputedStyle(body);
+      frame.style.height = Math.ceil(body.offsetHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom) + 4) + 'px';
+    };
+    resize();
+    if (window.ResizeObserver) {
+      chartSizeObserver = new ResizeObserver(resize);
+      chartSizeObserver.observe(body);
+    }
+  };
+  frame.src = data.viewer_url+'?v='+data.issued_at;
+}
+async function generate() {
+  const button = $('refresh');
+  if (button.disabled) return;
+  setGenerating(true);
+  button.textContent = '生成中…';
+  notice('正在读取四档最新档线并生成预测图。');
+  try {
+    const response = await fetch('/api/generate', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({source:$('source').value, event_id:$('event').value.trim(), model_mode:selectedMode()})
+    });
+    const d = await response.json();
+    if (!response.ok) throw Error(d.error || '生成失败');
+    const names = {bestdori:'Bestdori', hhwx:'HHWX'};
+    const mode = d.remaining_hours > 72 ? '开场阶段' : '末段预测';
+    const daily = d.model_mode === 'cn_daily';
+    const logic = {rui:'Rui', mashiro:'Mashiro', topology:'Nanami', cn_daily:'CN Daily'}[d.model_mode];
+    $('result-title').textContent = '#' + d.event_id + ' · ' + mode;
+    $('logic-badge').textContent = logic;
+    $('logic-badge').hidden = false;
+    $('result-meta').textContent = '起报 '+chinaTime(d.issued_at)+' · 来源 '+names[d.source]+' · 剩余 '+d.remaining_hours.toFixed(1)+' 小时';
+    const controlName = daily || d.model_mode === 'topology' ? logic : 'kaori';
+    const linear = d.linear1h || {};
+    const complete = [500,1000,1500,2000].every(t=>Number.isFinite(linear[t]));
+    $('endgame-warning').hidden = d.remaining_hours > 3;
+    $('endgame-warning').textContent = complete ? '活动即将结束，请优先参考线性投影线' : '活动即将结束，线性投影线数据不足，请稍后刷新';
+    $('stats').replaceChildren();
+    for (const tier of [500,1000,1500,2000]) {
+      const box = document.createElement('div');
+      box.className = 'stat';
+      const label = document.createElement('span'), value = document.createElement('strong');
+      const projected = Number.isFinite(linear[tier]);
+      const primaryProjection = projected && !daily;
+      label.textContent = 'T'+tier+' · '+(primaryProjection ? '1h线性投影' : controlName)+' 终值';
+      value.textContent = points(primaryProjection ? linear[tier] : d.control[tier]);
+      box.append(label,value);
+      if (projected) {
+        const secondary = document.createElement('small');
+        secondary.textContent = daily ? '1h线性投影 '+points(linear[tier]) : controlName+' '+points(d.control[tier]);
+        box.appendChild(secondary);
+      }
+      $('stats').appendChild(box);
+    }
+    showViewer(d, logic);
+    $('download').href = d.image_url;
+    $('download').download = 'tsukushi-'+d.event_id+'-'+d.issued_at+'.png';
+    $('download').setAttribute('aria-disabled','false');
+    $('result').hidden = false;
+    if (daily) notice('CN Daily 实验模式 · '+d.cn_daily.message+' 不提供概率区间。');
+    else notice(d.model_mode === 'topology' ? '已生成 Nanami 点预测，不提供概率区间。图中虚线仅连接当前值与终值。' : '已生成。切换档位可查看成员线，底部可导出完整图片。');
+    $('result').scrollIntoView({behavior:'smooth',block:'start'});
+  } catch(e) {
+    notice(e.message || String(e), true);
+  } finally {
+    setGenerating(false);
+    button.textContent = $('result').hidden ? '预测' : '刷新';
+  }
+}
 $('refresh').addEventListener('click',generate);
 $('event').addEventListener('keydown',e=>{if(e.key==='Enter')generate()});
 let bulletinData=null,bulletinFormat='numeric';

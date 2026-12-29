@@ -58,7 +58,7 @@ def event_info(event_id):
             "event_name": " ".join(name.split()), "server": "cn", "server_name": "国服"}
 
 
-def tracker(source, event_id, tier, issued_at):
+def tracker(source, event_id, tier, issued_at, *, keep_publication=False):
     if source not in ("bestdori", "hhwx"):
         raise ValueError("数据来源只能选 Bestdori 或 HHWX")
     if tier not in TIERS:
@@ -73,8 +73,9 @@ def tracker(source, event_id, tier, issued_at):
     if not isinstance(rows, list):
         raise ValueError(f"{source} T{tier} 的档线列表格式错误")
     by_time = {}
+    published = {}
     for row in rows:
-        if row is None:
+        if row is None or (keep_publication and row.get("isFinal")):
             continue
         stamp = int(row["time"])
         available = int(row.get("available_at", stamp))
@@ -84,22 +85,31 @@ def tracker(source, event_id, tier, issued_at):
                 raise ValueError(f"{source} T{tier} 出现非法 PT")
             if stamp in by_time and by_time[stamp] != value:
                 raise ValueError(f"{source} T{tier} 同一时刻记录冲突")
+            if keep_publication:
+                # 重建前两天的估计时，不能把晚发布的读数当作测量时已知。
+                if available < stamp:
+                    raise ValueError(f"{source} T{tier} 发布时间早于采样")
+                published[stamp] = min(available, published.get(stamp, available))
             by_time[stamp] = value
     history = [{"time": time, "ep": by_time[time]} for time in sorted(by_time)]
     if not history:
         raise ValueError(f"{source} T{tier} 还没有可用档线")
     if any(a["ep"] > b["ep"] for a, b in zip(history, history[1:])):
         raise ValueError(f"{source} T{tier} 出现 PT 倒退，请切换来源")
+    if keep_publication:
+        for point in history:
+            point["available_at"] = published[point["time"]]
     return history, url
 
 
-def live_panel(source, event_id, issued_at):
+def live_panel(source, event_id, issued_at, *, keep_publication=False):
     info = event_info(event_id)
     if not (info["start_at"] <= issued_at < info["end_at"]):
         raise ValueError("当前活动尚未开场或已经结束")
     tasks, urls = [], []
+    options = {"keep_publication": True} if keep_publication else {}
     for tier in TIERS:
-        history, url = tracker(source, event_id, tier, issued_at)
+        history, url = tracker(source, event_id, tier, issued_at, **options)
         tasks.append({"server": "cn", "event_id": int(event_id),
                       "start_at": info["start_at"], "end_at": info["end_at"],
                       "event_type": info["event_type"], "era": "voice500_1500",
@@ -110,8 +120,10 @@ def live_panel(source, event_id, issued_at):
                       "input_cutoff_at": history[-1]["time"],
                       "history": history})
         urls.append(url)
-    return {"event_id": int(event_id), "event_name": info["event_name"],
-            "server": info["server"], "server_name": info["server_name"],
-            "horizon_hours":
-            (info["end_at"] - issued_at) / 3600000,
-            "issued_at": issued_at, "tasks": tasks}, urls
+    panel = {"event_id": int(event_id), "event_name": info["event_name"],
+             "server": info["server"], "server_name": info["server_name"],
+             "horizon_hours": (info["end_at"] - issued_at) / 3600000,
+             "issued_at": issued_at, "tasks": tasks}
+    if keep_publication:
+        panel["source"] = source
+    return panel, urls

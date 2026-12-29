@@ -1,6 +1,6 @@
 # Bandori PT Predict Benchmark
 
-**v0.3.20 · 第三模式命名为 Nanami，并加入数值／可读报文，保持预测和状态兼容。**
+**v0.3.21 · 新增可选的 [CN Daily 国服点预测](docs/CN_DAILY.md)，Mashiro 仍为默认模式。**
 
 项目自有源码采用 [MPL 2.0](LICENSE)，版权与素材边界见 [LICENSE_SCOPE.md](LICENSE_SCOPE.md)。
 
@@ -20,6 +20,10 @@ python bandoribench.py demo --out runs/demo
 `demo` 创建一个不可覆盖的合成 benchmark，执行全部基线并输出 `summary.json`。换一次参数，请换输出目录。
 
 实验性点预测 `tsukushi-kaori` 与 50 成员集合 `tsukushi-aoi` 见 [docs/member-ensemble.md](docs/member-ensemble.md)：kaori 在满六场已完成新制度活动后对 T500/T1500 的 12 小时终值做保守校准；aoi 使用已完成同制度活动的偏离轨迹生成成员线并逐报点更新权重。T1500 是辅助研究档位；aoi 的成员分位尚未校准，不参与 PointScore 排名。
+
+### 国服实验模式 CN Daily
+
+从源码运行时，可用自己的同站历史校正前千和前 1500 的点预测。命令行可离线复算，应用通过 `--cn-daily` 显式启用。详见[数据格式、使用步骤和同场误差对比](docs/CN_DAILY.md)。现有种子和报文格式不变。
 
 ### Windows 本地预测器
 

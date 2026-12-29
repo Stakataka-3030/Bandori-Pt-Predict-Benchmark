@@ -25,6 +25,7 @@ def render(snapshot: dict, output: Path, source: str) -> None:
     # Prediction dictionaries use integer tier keys in memory; exported JSON uses strings.
     snapshot = json.loads(json.dumps(snapshot))
     point_only = snapshot.get("uncertainty") == "point_forecast_only"
+    point_name = "CN Daily" if "cn_daily" in snapshot else "Nanami"
     for family in ("Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Noto Sans CJK JP", "Source Han Sans SC"):
         if family in {item.name for item in font_manager.fontManager.ttflist}:
             plt.rcParams["font.sans-serif"] = [family]
@@ -107,7 +108,7 @@ def render(snapshot: dict, output: Path, source: str) -> None:
         top = 15.5 - i * 4.25
         bars.text(1, top + .82, f"T{tier}", fontsize=20,
                   fontweight="bold", color=ink, va="center")
-        rows = [("Nanami" if point_only else "kaori", snapshot["control"][key], purple)]
+        rows = [(point_name if point_only else "kaori", snapshot["control"][key], purple)]
         if not point_only:
             rows = [("10%", snapshot["member_p10"][key], teal)] + rows + [("90%", snapshot["member_p90"][key], gold)]
         projection = snapshot.get("linear1h", {}).get(key)
@@ -126,7 +127,7 @@ def render(snapshot: dict, output: Path, source: str) -> None:
         if i < 3:
             bars.axhline(top - 3.15, color="#e8eae6", linewidth=1)
     bars.set_xlim(0, 115 if point_only else 72 + largest / 10000 * 1.23)
-    fig.text(.055, .955, "Nanami" if point_only else "tsukushi-aoi", ha="left", va="center",
+    fig.text(.055, .955, point_name if point_only else "tsukushi-aoi", ha="left", va="center",
              fontsize=36, fontweight="bold", color=ink)
     fig.text(.055, .905, f"#{snapshot['event_id']} · {source}", ha="left",
              va="center", fontsize=24, fontweight="bold", color="#59666d")
@@ -134,7 +135,10 @@ def render(snapshot: dict, output: Path, source: str) -> None:
              ha="right", va="center", fontsize=17, color="#59666d")
     fig.text(.985, .885, _date(snapshot["end_at"]).strftime("%Y-%m-%d %H:%M 终点"),
              ha="right", va="center", fontsize=17, color="#59666d")
-    fig.text(.985, .987, snapshot.get("logic_mode", "Mashiro"),
+    badge = snapshot.get("logic_mode", "Mashiro")
+    if "cn_daily" in snapshot:
+        badge = "三报修正" if snapshot["cn_daily"]["status"] == "three_reports" else "单次估计"
+    fig.text(.985, .987, badge,
              ha="right", va="top", fontsize=14, fontweight="bold", color="#426e4d",
              bbox={"boxstyle": "round,pad=.35", "facecolor": "#e6f1e7",
                    "edgecolor": "#cbdacc"})
@@ -147,10 +151,9 @@ def render(snapshot: dict, output: Path, source: str) -> None:
                  bbox={"boxstyle": "round,pad=.55", "facecolor": "#fff1e9",
                        "edgecolor": "#e8b7aa"})
     if point_only:
-        detail = snapshot["topology_diagnostics"]
-        usage = {"exact": "已评估时距", "nearest_horizon_approximation": "最近时距近似",
-                 "outside_evaluated_range": "不足 6 小时，超出已评估范围"}[detail["horizon_usage"]]
-        fig.text(.055, .025, f"点预测 · {usage} · 不提供概率区间；虚线仅连接当前值与终值，不代表增长轨迹", fontsize=12, color="#59666d")
+        from topology_report import description
+        fig.text(.055, .025, f"点预测 · {description(snapshot)} · 不提供概率区间。虚线仅连接当前值与终值。",
+                 fontsize=12, color="#59666d")
     output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output, dpi=150, format="png", facecolor=fig.get_facecolor())
     plt.close(fig)
