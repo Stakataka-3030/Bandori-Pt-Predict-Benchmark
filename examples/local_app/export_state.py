@@ -26,8 +26,17 @@ def export(bundle_path: Path, output: Path, with_topology: bool = False) -> dict
     source = bundle_path / "private" / "benchmark.json" if bundle_path.is_dir() else bundle_path
     raw = source.read_bytes()
     bundle = json.loads(raw)
-    events = sorted(bundle.get("reference_events", bundle.get("events", [])),
-                    key=lambda e: (e["start_at"], e["event_id"]))
+    events = bundle.get("reference_events", bundle.get("events", []))
+    checkpoint = fit_events(events, hashlib.sha256(raw).hexdigest(), with_topology)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(checkpoint, ensure_ascii=False,
+                                 separators=(",", ":")) + "\n", encoding="utf-8")
+    return checkpoint
+
+
+def fit_events(events, source_digest, with_topology=False):
+    """只用调用者提供的过往场次拟合，滚动比较时无需把真实档线复制到临时文件。"""
+    events = sorted(events, key=lambda e: (e["start_at"], e["event_id"]))
     if not events:
         raise ValueError("reference event history is empty")
     model = EmpiricalMemberEnsemble()
@@ -101,14 +110,11 @@ def export(bundle_path: Path, output: Path, with_topology: bool = False) -> dict
         "training_cutoff_at": max(int(event["end_at"]) for event in events),
         "new_era_first_observed_start_at": min(int(event["start_at"]) for event in events
                                                if event["era"] == "voice500_1500"),
-        "source_bundle_sha256": hashlib.sha256(raw).hexdigest(),
+        "source_bundle_sha256": source_digest,
         "fit": fit,
     }
     checkpoint["fit_sha256"] = hashlib.sha256(json.dumps(fit, sort_keys=True,
         separators=(",", ":")).encode("utf-8")).hexdigest()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(checkpoint, ensure_ascii=False,
-                                 separators=(",", ":")) + "\n", encoding="utf-8")
     return checkpoint
 
 

@@ -25,6 +25,7 @@ if str(MODEL_DIR) not in sys.path:
     sys.path.insert(0, str(MODEL_DIR))
 from build_member_viewer import build as build_viewer  # noqa: E402
 from data_source import active_event_id, live_panel  # noqa: E402
+from cn_daily import state as daily_state  # noqa: E402
 from engine import predict, read_state  # noqa: E402
 from bulletins import format_bulletins  # noqa: E402
 from training_state import load_or_create, sync_once  # noqa: E402
@@ -121,7 +122,8 @@ def bundled_license_path():
 
 
 class LocalApp:
-    def __init__(self, state_path: Path, output_dir: Path, seed_path: Path):
+    def __init__(self, state_path: Path, output_dir: Path, seed_path: Path, cn_daily_dir=None):
+        self.cn_daily_dir = cn_daily_dir
         self.state_path = state_path
         self.seed_path = seed_path
         self.output_dir = output_dir
@@ -167,37 +169,48 @@ class LocalApp:
         model_mode = "topology" if model_mode == "nanami" else model_mode
         if source not in ("bestdori", "hhwx"):
             raise ValueError("请选择 Bestdori 或 HHWX")
-        if model_mode not in ("mashiro", "rui", "topology"):
-            raise ValueError("请选择 Mashiro、Rui 或 Nanami")
+        if model_mode not in ("mashiro", "rui", "topology", "cn_daily"):
+            raise ValueError("预测模式无效")
+        if model_mode == "cn_daily" and source not in daily_state.available_sources(self.cn_daily_dir):
+            raise ValueError("未为所选来源准备 CN Daily 历史，请检查 --cn-daily 目录")
         if not self.lock.acquire(blocking=False):
             raise ValueError("已有一报正在生成，请稍等")
         try:
             issued = int(time.time() * 1000)
             chosen = int(event_id) if event_id else active_event_id(issued)
-            panel, urls = live_panel(source, chosen, issued)
+            options = {"keep_publication": True} if model_mode == "cn_daily" else {}
+            panel, urls = live_panel(source, chosen, issued, **options)
             start = panel["tasks"][0]["start_at"]
             if issued - start < 3 * 3600000:
                 raise ValueError("活动开场未满 3 小时，暂不起报")
             model_state = self.state
-            snapshot = predict(panel, model_state, mode=model_mode)
+            if model_mode == "cn_daily":
+                # 只在显式选择时读取用户指定的目录。独立校正不写入现有种子或训练账本。
+                history, state_digest = daily_state.load(self.cn_daily_dir, source, now_ms=issued)
+                snapshot = predict(panel, model_state, mode=model_mode, cn_history=history)
+                model_id = control_id = "tsukushi-cn-daily"
+            else:
+                snapshot = predict(panel, model_state, mode=model_mode)
+                state_digest = model_state["fit_sha256"]
+                model_id = "tsukushi-topology-t" if model_mode == "topology" else "tsukushi-aoi"
+                control_id = "tsukushi-topology-t" if model_mode == "topology" else "tsukushi-kaori"
             report_id = f"{chosen}-{issued}"
             files = {ext: self.output_dir / f"{report_id}.{ext}"
                      for ext in ("json", "html", "png")}
             payload = {"event_id": chosen,
-                       "model_id": "tsukushi-topology-t" if model_mode == "topology" else "tsukushi-aoi",
-                       "control_model_id": "tsukushi-topology-t" if model_mode == "topology" else "tsukushi-kaori",
+                       "model_id": model_id, "control_model_id": control_id,
                        "model_mode": model_mode, "source": source,
                        "source_urls": urls,
-                       "model_state_sha256": model_state["fit_sha256"],
+                       "model_state_sha256": state_digest,
                        "generated_at": issued, "snapshots": [snapshot]}
             temp = {ext: path.with_suffix(path.suffix + ".tmp")
                     for ext, path in files.items()}
             temp["json"].write_text(json.dumps(payload, ensure_ascii=False,
                                                separators=(",", ":")) + "\n",
                                     encoding="utf-8")
-            if model_mode == "topology":
-                from topology_report import build as build_topology_viewer
-                build_topology_viewer(snapshot, temp["html"])
+            if model_mode in ("topology", "cn_daily"):
+                from topology_report import build as build_point_viewer
+                build_point_viewer(snapshot, temp["html"])
             else:
                 build_viewer(temp["json"], temp["html"])
             from plot import render  # Matplotlib is only needed by the packaged app.
@@ -209,6 +222,7 @@ class LocalApp:
                     "source": source, "issued_at": issued,
                     "mode": snapshot["forecast_mode"],
                     "topology_diagnostics": snapshot.get("topology_diagnostics"),
+                    **({"cn_daily": snapshot["cn_daily"]} if model_mode == "cn_daily" else {}),
                     "remaining_hours": (snapshot["end_at"] - issued) / 3600000,
                     "control": snapshot["control"],
                     "linear1h": snapshot["linear1h"],
@@ -281,8 +295,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, (HERE / "icon.png").read_bytes(), "image/png")
         if path == "/api/health":
             model_state = self.app.state
+            sources = daily_state.available_sources(self.app.cn_daily_dir)
+            modes = ["mashiro", "rui"]
+            if "topology_t" in model_state["fit"]:
+                modes.append("topology")
+            if sources:
+                modes.append("cn_daily")
             response = {"status": "ok", "model_ids": model_state["model_ids"],
-                        "available_modes": ["mashiro", "rui"] + (["topology"] if "topology_t" in model_state["fit"] else []),
+                        "available_modes": modes, "cn_daily_sources": sources,
                         "training_cutoff_at": model_state["training_cutoff_at"],
                         "state_sha256": model_state["fit_sha256"],
                         "training_status": self.app.training_status,
@@ -361,6 +381,8 @@ def main():
     parser.add_argument("--state", type=Path, default=default_state_path())
     parser.add_argument("--seed", type=Path, default=default_seed_path())
     parser.add_argument("--output", type=Path, default=home_directory() / "reports")
+    parser.add_argument("--cn-daily", type=Path,
+                        help="可选。存放 CN Daily 同站历史和校正摘要的本地目录")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--sync-state", action="store_true",
                         help="update derived training samples and exit")
@@ -376,7 +398,7 @@ def main():
                           "fit_sha256": result["state"]["fit_sha256"]},
                          ensure_ascii=False), flush=True)
         return
-    application = LocalApp(args.state, args.output, args.seed)
+    application = LocalApp(args.state, args.output, args.seed, args.cn_daily)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.app = application
     threading.Thread(target=application.periodic_sync, daemon=True).start()
